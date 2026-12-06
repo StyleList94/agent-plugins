@@ -32,6 +32,8 @@ declare module 'claude-code' {
   interface PluginState {
     'stylish-teammates': {
       agents: AgentRow[]
+      /** Sessions this one started through the `agent-teams` launcher; they are no agents of this session. */
+      members: AgentRow[]
       /** The main loop, which the engine's agent list leaves out. */
       main: AgentRow
       /** The main loop's latest tool calls, oldest first. */
