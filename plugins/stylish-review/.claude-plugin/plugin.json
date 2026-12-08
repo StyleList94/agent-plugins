@@ -1,6 +1,6 @@
 {
   "name": "stylish-review",
-  "description": "Interactive code review workflow: run full review pipeline and walk through findings one-by-one",
+  "description": "Code review along rubric axes with per-axis verdicts and per-finding decisions",
   "author": {
     "name": "StyleList94"
   },

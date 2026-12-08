@@ -47,9 +47,9 @@
     {
       "name": "stylish-review",
       "source": "./plugins/stylish-review",
-      "description": "Interactive code review workflow with per-finding decisions",
+      "description": "Code review along rubric axes with per-axis verdicts and per-finding decisions",
       "category": "code-review",
-      "keywords": ["code-review", "review", "pr", "diff", "interactive", "claude-md", "walkthrough"],
+      "keywords": ["code-review", "review", "pr", "diff", "interactive", "claude-md", "walkthrough", "rubric", "scorecard"],
       "author": { "name": "StyleList94" },
       "homepage": "https://github.com/StyleList94/agent-plugins",
       "repository": "https://github.com/StyleList94/agent-plugins",
