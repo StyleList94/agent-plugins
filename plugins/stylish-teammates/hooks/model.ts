@@ -101,15 +101,97 @@ export function mergeAgents(rows: AgentRow[], list: AgentInfo[], now: number): A
     }
   })
 
-  // The engine drops an agent from its list soon after it ends; keep it for a
-  // short while so the board still says what finished, then let it go.
-  const departed = rows
+  return [...current, ...departed(rows, listed, now)]
+}
+
+// An ended agent leaves its list soon; it stays here a while so the board says what finished.
+function departed(rows: AgentRow[], listed: Set<string>, now: number): AgentRow[] {
+  return rows
     .filter(row => !listed.has(row.id))
     .map(row => (isEnded(row.status) ? row : { ...row, status: 'gone', changedAt: now }))
     .filter(row => now - row.changedAt <= ENDED_KEEP_MS)
     .slice(-MAX_ENDED)
+}
 
-  return [...current, ...departed]
+/** One session the `agent-teams` launcher started, as `agent-teams status --json` prints it. */
+export type Member = { name: string; type: string; block: string; lead: string; isOpen: boolean; state: string; step: string }
+
+const text = (value: unknown) => (typeof value === 'string' ? value : '')
+
+/** Another process's output: an entry is kept only in the shape a row is made from. */
+export function parseMembers(stdout: string): Member[] {
+  let value: unknown
+  try {
+    value = JSON.parse(stdout)
+  } catch {
+    return []
+  }
+  if (!Array.isArray(value)) return []
+  return value.flatMap((one: unknown): Member[] => {
+    if (typeof one !== 'object' || one === null) return []
+    const entry = one as Record<string, unknown>
+    const name = tidy(text(entry.name), DETAIL_MAX)
+    const block = text(entry.block)
+    if (name === '' || block === '') return []
+    return [
+      {
+        name,
+        type: tidy(text(entry.agent) || text(entry.kind) || 'session', DETAIL_MAX),
+        block,
+        lead: text(entry.lead),
+        isOpen: entry.open === true,
+        state: text(entry.state),
+        step: tidy(text(entry.step), DETAIL_MAX),
+      },
+    ]
+  })
+}
+
+/** Whether a launcher registry (one JSON entry a line) holds a session this pane started. */
+export function hasMembers(registry: string, lead: string): boolean {
+  return registry.split('\n').some(line => {
+    try {
+      return (JSON.parse(line) as { lead?: unknown }).lead === lead
+    } catch {
+      return false
+    }
+  })
+}
+
+// A terminal program's own states, read as the states the board draws.
+const MEMBER_STATUS: Record<string, string> = { working: 'running', blocked: 'waiting', error: 'failed', idle: 'idle', done: 'idle' }
+
+/** An open pane that reports nothing yet is still starting. */
+const memberStatus = (member: Member) => MEMBER_STATUS[member.state] ?? 'pending'
+
+export function mergeMembers(rows: AgentRow[], members: Member[], now: number): AgentRow[] {
+  const byId = new Map(rows.map(row => [row.id, row]))
+  // A pane that closed is no longer listed here, so it leaves the way an ended agent does.
+  const current = members.filter(member => member.isOpen).map((member): AgentRow => {
+    const id = `member:${member.block}`
+    const prev = byId.get(id)
+    const status = memberStatus(member)
+    const step = status === 'running' && member.step !== '' ? member.step : undefined
+    return {
+      id,
+      name: member.name,
+      type: member.type,
+      status,
+      isTeammate: true,
+      lastTool: step ?? prev?.lastTool,
+      lastToolAt: step !== undefined && step !== prev?.lastTool ? now : prev?.lastToolAt,
+      // A session reports no turns: each stretch of work that comes to rest counts as one.
+      turns: (prev?.turns ?? 0) + (prev !== undefined && isLive(prev.status) && status === 'idle' ? 1 : 0),
+      changedAt: prev !== undefined && prev.status === status ? prev.changedAt : now,
+    }
+  })
+  return [...current, ...departed(rows, new Set(current.map(row => row.id)), now)]
+}
+
+/** Members that came to need the person: a prompt in their own pane that nobody else can answer. */
+export function newlyWaiting(before: AgentRow[], after: AgentRow[]): AgentRow[] {
+  const was = new Map(before.map(row => [row.id, row.status]))
+  return after.filter(row => row.status === 'waiting' && was.get(row.id) !== 'waiting')
 }
 
 export function newlyEnded(before: AgentRow[], after: AgentRow[]): AgentRow[] {

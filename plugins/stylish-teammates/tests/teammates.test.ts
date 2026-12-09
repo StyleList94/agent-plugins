@@ -1,9 +1,26 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { AgentInfo, On, RenderElement } from 'claude-code'
 
-import { applyAction, emptyBoard, isTeamName, parseBoard, readBoard, settle, teamOfTranscript, toRows } from '../hooks/board'
+import { applyAction, emptyBoard, isTeamName, leadBoard, parseBoard, readBoard, settle, teamOfTranscript, toRows } from '../hooks/board'
 import type { TaskAction } from '../hooks/board'
-import { ENDED_KEEP_MS, bandTasks, describeCall, diffLines, isBlocked, logCall, logView, mergeAgents, newlyEnded, summary, taskLine } from '../hooks/model'
+import {
+  ENDED_KEEP_MS,
+  bandTasks,
+  describeCall,
+  diffLines,
+  hasMembers,
+  isBlocked,
+  logCall,
+  logView,
+  mergeAgents,
+  mergeMembers,
+  newlyEnded,
+  newlyWaiting,
+  parseMembers,
+  summary,
+  taskLine,
+} from '../hooks/model'
+import type { Member } from '../hooks/model'
 import type { TaskRow, WorkEntry } from '../types'
 
 const PLUGIN = 'stylish-teammates'
@@ -15,10 +32,19 @@ const scout: AgentInfo = {
   description: 'look around',
   type: 'teammate',
   status: 'running',
+  kind: 'in_process_teammate',
+  taskStatus: 'running',
+  label: 'scout',
+  startTime: 0,
+  cwd: '/work',
+  tokenCount: 0,
+  tokenSamples: [],
+  hasRow: true,
 }
 
 const band = {
   hasSurvey: false,
+  isCollapsed: false,
   isWorking: false,
   maxRows: 10,
   bodyColumns: 80,
@@ -441,5 +467,281 @@ describe('board file', () => {
     await $.classic.SessionStart({ source: 'resume', transcript_path: transcript } as never)
     expect(await list($)).toBe('#1 [pending] Mine')
     expect(reads.get(transcript)).toBe(undefined)
+  })
+})
+
+describe('launcher sessions', () => {
+  const LEAD = 'block:lead'
+  const member = (rest: Partial<Member> = {}): Member => ({
+    name: 'impl-web-r1',
+    type: 'claude',
+    block: 'block:m1',
+    lead: LEAD,
+    isOpen: true,
+    state: 'working',
+    step: 'Running tests',
+    ...rest,
+  })
+  // The launcher's own spelling of one entry, as `status --json` prints it.
+  const printed = (rest: object = {}) => ({
+    name: 'impl-web-r1',
+    kind: 'claude',
+    agent: '',
+    block: 'block:m1',
+    lead: LEAD,
+    open: true,
+    state: 'working',
+    step: 'Running tests',
+    ...rest,
+  })
+
+  describe('reading what the launcher prints', () => {
+    test('an entry becomes a member under its definition, or its kind when it has none', async () => {
+      const read = parseMembers(JSON.stringify([printed(), printed({ name: 'verifier-r1', agent: 'verifier', block: 'block:m2' })]))
+
+      expect(read).toEqual([member(), member({ name: 'verifier-r1', type: 'verifier', block: 'block:m2' })])
+    })
+
+    test('an entry with no name or no pane is dropped', async () => {
+      expect(parseMembers(JSON.stringify([printed({ name: '' }), printed({ block: 7 }), null, 'x']))).toEqual([])
+    })
+
+    for (const [what, stdout] of [
+      ['text that is not JSON', 'agent-teams: not inside a Rex pane'],
+      ['JSON that is not a list', '{"name":"impl-web-r1"}'],
+      ['nothing', ''],
+    ] as const) {
+      test(`${what} reads as no members`, async () => {
+        expect(parseMembers(stdout)).toEqual([])
+      })
+    }
+
+    test('an escape sequence in a name or a step never reaches a row', async () => {
+      const ESC = String.fromCharCode(27)
+      const [row] = parseMembers(JSON.stringify([printed({ name: `impl${ESC}[31m`, step: `go${ESC}[0m` })]))
+
+      expect([row?.name, row?.step]).toEqual(['impl[31m', 'go[0m'])
+    })
+  })
+
+  describe('a registry file', () => {
+    const registry = ['{"name":"a","lead":"block:other"}', '{not json', '{"name":"b","lead":"block:lead"}'].join('\n') + '\n'
+
+    test('names a pane as a lead when one entry was started from it', async () => {
+      expect(hasMembers(registry, 'block:lead')).toBe(true)
+    })
+
+    test('does not name a pane that started none of its entries', async () => {
+      expect(hasMembers(registry, 'block:elsewhere')).toBe(false)
+    })
+  })
+
+  describe('a member as a row', () => {
+    for (const [state, status] of [
+      ['working', 'running'],
+      ['blocked', 'waiting'],
+      ['error', 'failed'],
+      ['idle', 'idle'],
+      ['done', 'idle'],
+      ['', 'pending'],
+    ] as const) {
+      test(`a pane that reports "${state}" draws as ${status}`, async () => {
+        expect(mergeMembers([], [member({ state })], 1000)[0]?.status).toBe(status)
+      })
+    }
+
+    test('counts as a teammate', async () => {
+      expect(summary(mergeMembers([], [member(), member({ block: 'block:m2', state: 'idle' })], 0), [])).toBe(
+        'teammates 2 · running 1 · idle 1',
+      )
+    })
+
+    test('shows its step while it works and keeps the last one once it rests', async () => {
+      const working = mergeMembers([], [member()], 1000)
+      const resting = mergeMembers(working, [member({ state: 'done', step: '' })], 2000)
+
+      expect([working[0]?.lastTool, working[0]?.lastToolAt, resting[0]?.lastTool]).toEqual(['Running tests', 1000, 'Running tests'])
+    })
+
+    test('counts one turn for each stretch of work that came to rest', async () => {
+      let rows = mergeMembers([], [member()], 1000)
+      rows = mergeMembers(rows, [member({ state: 'done' })], 2000)
+      rows = mergeMembers(rows, [member({ state: 'done' })], 3000)
+      rows = mergeMembers(rows, [member()], 4000)
+      rows = mergeMembers(rows, [member({ state: 'idle' })], 5000)
+
+      expect(rows[0]?.turns).toBe(2)
+    })
+  })
+
+  describe('when a member starts waiting on a prompt', () => {
+    const before = mergeMembers([], [member()], 1000)
+    const after = mergeMembers(before, [member({ state: 'blocked' })], 2000)
+
+    test('it is reported', async () => {
+      expect(newlyWaiting(before, after).map(row => row.name)).toEqual(['impl-web-r1'])
+    })
+
+    test('it is not reported again while it still waits', async () => {
+      expect(newlyWaiting(after, mergeMembers(after, [member({ state: 'blocked' })], 3000))).toEqual([])
+    })
+  })
+
+  describe('when a pane closed', () => {
+    const open = mergeMembers([], [member()], 1000)
+
+    for (const [how, listed] of [
+      ['the launcher still lists it as closed', [member({ isOpen: false })]],
+      ['the launcher no longer lists it', []],
+    ] as const) {
+      test(`${how}: the row is kept as gone and reported once`, async () => {
+        const closed = mergeMembers(open, [...listed], 2000)
+
+        expect(closed.map(row => row.status)).toEqual(['gone'])
+        expect(newlyEnded(open, closed).map(row => row.name)).toEqual(['impl-web-r1'])
+        expect(newlyEnded(closed, mergeMembers(closed, [...listed], 3000))).toEqual([])
+      })
+
+      test(`${how}: the row leaves once it has been shown for a while`, async () => {
+        const closed = mergeMembers(open, [...listed], 2000)
+
+        expect(mergeMembers(closed, [...listed], 2000 + ENDED_KEEP_MS + 1)).toEqual([])
+      })
+    }
+  })
+
+  describe('the board of the lead', () => {
+    test('is named by the session id the launcher passed on', async () => {
+      expect(leadBoard('aaaaaaaa-0000-4000-8000-000000000000')).toBe('session-aaaaaaaa')
+    })
+
+    for (const [what, value] of [
+      ['no id', undefined],
+      ['an empty id', ''],
+      ['an id that carries a path', '../../etc/x'],
+      ['an id that is too short', 'abc'],
+    ] as const) {
+      test(`is not named by ${what}`, async () => {
+        expect(leadBoard(value)).toBe(undefined)
+      })
+    }
+  })
+
+  describe('in a session', () => {
+    const HOME = '/home/me'
+    const boards = `${HOME}/.claude/stylish-teammates/boards`
+    const leadFile = `${boards}/session-bbbbbbbb.json`
+    const ownFile = `${boards}/session-aaaaaaaa.json`
+    const registryDir = `${HOME}/.local/state/agent-teams`
+    const registryFile = `${registryDir}/rex1.jsonl`
+    const board = (subject: string) =>
+      JSON.stringify({ version: 1, nextId: 2, tasks: [{ id: '1', subject, status: 'pending', blockedBy: [], updatedAt: 1000 }] })
+    const list = async ($: { tool: { call: (e: never) => Promise<unknown> } }) =>
+      ((await $.tool.call({ tool: 'mcp__stylish-teammates__task', action: 'list' } as never)) as { result?: unknown }).result
+
+    /** A process of session `aaaaaaaa…`; each launcher run is counted, printing `printedNow()`. */
+    const boot = (on: On, env: Record<string, string>, files: Map<string, string>, printedNow: () => unknown[] = () => []) => {
+      const seen = { runs: 0, toasts: [] as string[] }
+      on('session.id', () => ({ value: 'aaaaaaaa-0000-4000-8000-000000000000' }))
+      on('env.get', (_$, e) => ({ value: e.name === 'HOME' ? HOME : env[e.name] }))
+      on('agent.list', () => ({ value: [] }))
+      on('clock.now', () => ({ value: 1000 }))
+      on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface' } }))
+      on('ui.toast', (_$, e) => {
+        seen.toasts.push(e.text)
+        return { value: undefined }
+      })
+      on('fs.list', (_$, e) =>
+        e.path === registryDir && files.has(registryFile)
+          ? { value: [{ name: 'rex1.jsonl', kind: 'file', size: 1, mtimeMs: 1, isLink: false }] }
+          : { value: [] },
+      )
+      on('fs.exists', (_$, e) => ({ value: files.has(e.path) }))
+      on('fs.read', (_$, e) => (files.has(e.path) ? { value: files.get(e.path)! } : { deny: 'no such file' }))
+      on('fs.stat', (_$, e) =>
+        files.has(e.path) ? { value: { kind: 'file', size: files.get(e.path)!.length, mtimeMs: 1, isLink: false } } : { deny: 'no such file' },
+      )
+      on('fs.write', (_$, e) => {
+        files.set(e.path, e.text)
+        return { value: undefined }
+      })
+      on('process.run', () => {
+        seen.runs += 1
+        return { value: { exitCode: 0, stdout: JSON.stringify(printedNow()), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+      })
+      return seen
+    }
+
+    describe('that the launcher started for a lead', () => {
+      const env = { AGENT_TEAMS_LEAD_SESSION: 'bbbbbbbb-0000-4000-8000-000000000000' }
+
+      test('the task tool lists the tasks of the lead', async ($, on) => {
+        boot(on, env, new Map([[leadFile, board('From the lead')]]))
+
+        expect(await list($)).toBe('#1 [pending] From the lead')
+      })
+
+      test('a task it moves is written to the board of the lead, and it gets no board of its own', async ($, on) => {
+        const files = new Map([[leadFile, board('From the lead')]])
+        boot(on, env, files)
+
+        await $.tool.call({ tool: 'mcp__stylish-teammates__task', action: 'update', taskId: '1', status: 'completed' } as never)
+
+        expect(parseBoard(files.get(leadFile)).tasks.map(row => row.status)).toEqual(['completed'])
+        expect(files.has(ownFile)).toBe(false)
+      })
+    })
+
+    describe('that started sessions through the launcher', () => {
+      const env = { REX_BLOCK: LEAD }
+      const registry = () => new Map([[registryFile, `{"name":"impl-web-r1","lead":"${LEAD}"}\n`]])
+
+      test('the band and the pane show each session with its state', async ($, on) => {
+        boot(on, env, registry(), () => [printed(), printed({ name: 'verifier-r1', agent: 'verifier', block: 'block:m2', state: 'done', step: '' })])
+
+        await $.command.run({ command: 'teammates', args: '' } as never)
+
+        const top = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: band })
+        expect((await top.find({ text: 'teammates 2 · running 1 · idle 1' })) !== undefined).toBe(true)
+        expect((await top.find({ text: '● impl-web-r1 Running' })) !== undefined).toBe(true)
+        const shown = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'teammates', props: pane })
+        expect((await shown.find({ text: '○ verifier-r1' })) !== undefined).toBe(true)
+      })
+
+      test('a session another pane started is left out', async ($, on) => {
+        boot(on, env, registry(), () => [printed(), printed({ name: 'theirs-r2', block: 'block:m9', lead: 'block:other' })])
+
+        await $.command.run({ command: 'teammates', args: '' } as never)
+
+        const top = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: band })
+        expect((await top.find({ text: 'teammates 1 · running 1 · idle 0' })) !== undefined).toBe(true)
+      })
+
+      test('the person is told once when a session starts waiting on a prompt', async ($, on) => {
+        let state = 'working'
+        const seen = boot(on, env, registry(), () => [printed({ state })])
+
+        await $.command.run({ command: 'teammates', args: '' } as never)
+        state = 'blocked'
+        await $.command.run({ command: 'teammates', args: '' } as never)
+        await $.command.run({ command: 'teammates', args: '' } as never)
+
+        expect(seen.toasts).toEqual(['◐ impl-web-r1 is waiting in its pane'])
+      })
+    })
+
+    for (const [what, env, files] of [
+      ['outside a terminal pane', {}, new Map([[registryFile, `{"name":"impl-web-r1","lead":"${LEAD}"}\n`]])],
+      ['in a pane that started no session', { REX_BLOCK: 'block:idle' }, new Map([[registryFile, `{"name":"impl-web-r1","lead":"${LEAD}"}\n`]])],
+      ['with no launcher registry', { REX_BLOCK: LEAD }, new Map<string, string>()],
+    ] as const) {
+      test(`${what}, the launcher is never run`, async ($, on) => {
+        const seen = boot(on, { ...env }, new Map(files))
+
+        await $.command.run({ command: 'teammates', args: '' } as never)
+
+        expect(seen.runs).toBe(0)
+      })
+    }
   })
 })

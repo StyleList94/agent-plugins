@@ -130,7 +130,8 @@ Live board of agent-team teammates and their tasks. Claude Code only: it is a mo
 - **Band above the prompt** - teammate counts by state and task progress (`tasks 2/5 done · 1 active · 1 blocked`), the task list itself (`✓` done, `▸` in progress, `⊘` blocked, `◌` pending), and a chip for the main loop and each running agent with its current tool
 - **`/teammates` pane** - every agent with status, turns and current tool, the task list, and the main loop's recent tool calls with what each edit changed (Prev / Next to step through)
 - **`task` tool** (`mcp__stylish-teammates__task`) - a task list Claude keeps for any multi-step work, alone or shared by the lead and teammates: create, update, delete, list, with owners and blockers. Tasks are kept per team in `~/.claude/stylish-teammates/boards/<team>.json`
-- **Toasts** - when a teammate ends and when a task completes
+- **Sessions in other Rex panes** - in a Rex terminal, Claude Code sessions this pane started in panes of their own, with their state and current step
+- **Toasts** - when a teammate ends, when a task completes, and when a session in another pane starts waiting on a prompt
 
 > **Note:** Requires a Claude Code build with mods support. The tool is offered from the prompt after the plugin loads. Teammates running in their own tmux panes report only their status to the lead; per-tool detail shows for in-process agents.
 

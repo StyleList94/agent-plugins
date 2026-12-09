@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { AgentRow, TaskRow } from '../types'
-import { TOOL_SPEC, applyAction, boardFile, isTeamName, parseBoard, readBoard, settle, teamOfTranscript, toRows } from './board'
+import { TOOL_SPEC, applyAction, boardFile, isTeamName, leadBoard, parseBoard, readBoard, settle, teamOfTranscript, toRows } from './board'
 import type { TaskAction, TeamConfig } from './board'
 import {
   GLYPH,
@@ -11,6 +11,7 @@ import {
   applyTaskCall,
   bandTasks,
   describeCall,
+  hasMembers,
   isBlocked,
   isEnded,
   isLive,
@@ -18,9 +19,12 @@ import {
   logCall,
   logView,
   mergeAgents,
+  mergeMembers,
   newlyCompleted,
   newlyEnded,
+  newlyWaiting,
   pad,
+  parseMembers,
   sameValue,
   statusColor,
   summary,
@@ -36,8 +40,11 @@ const OWN_TOOL = 'mcp__stylish-teammates__task'
 const TASK_TOOLS = new Set(['TaskCreate', 'TaskUpdate', 'TaskList', 'TodoWrite'])
 // A teammate's transcript names its team within its first lines; one this long is a resumed session's.
 const TRANSCRIPT_MAX = 512 * 1024
+const LAUNCHER = 'agent-teams'
+const LAUNCHER_MS = 5000
 
 const agents = atom({ plugin: 'stylish-teammates', key: 'agents' } as const, [])
+const members = atom({ plugin: 'stylish-teammates', key: 'members' } as const, [])
 const main = atom({ plugin: 'stylish-teammates', key: 'main' } as const, MAIN)
 const tasks = atom({ plugin: 'stylish-teammates', key: 'tasks' } as const, [])
 const board = atom({ plugin: 'stylish-teammates', key: 'board' } as const, [])
@@ -48,7 +55,8 @@ const isTasksFolded = atom({ plugin: 'stylish-teammates', key: 'isTasksFolded' }
 const team = atom({ plugin: 'stylish-teammates', key: 'team' } as const, '')
 
 /**
- * Finds the team this process belongs to: the lead by its session id, a
+ * Finds the team this process belongs to: a session the `agent-teams`
+ * launcher started by the lead it names, the lead by its session id, a
  * teammate in a terminal pane by the pane id the team's config recorded.
  * Falls back to a board of this session alone. A board that was left for a
  * team's sends a later process of the same session on to it.
@@ -59,6 +67,9 @@ async function resolveBoardPath($: EngineInterface): Promise<string> {
   const pane = await $.env.get('TMUX_PANE')
   const teamsDir = `${home}/.claude/teams`
   const boardOf = async (team: string) => boardFile(home, await settle(team, name => $.fs.read(boardFile(home, name)).catch(() => undefined)))
+
+  const lead = leadBoard(await $.env.get('AGENT_TEAMS_LEAD_SESSION'))
+  if (lead !== undefined) return boardOf(lead)
 
   const readConfig = async (team: string): Promise<TeamConfig | undefined> => {
     try {
@@ -171,9 +182,51 @@ async function syncBoard($: EngineInterface): Promise<void> {
   await setBoard($, toRows(parseBoard(text)))
 }
 
+/** Read from the launcher's files, so a pane that started no session runs nothing. */
+async function isLeading($: EngineInterface, pane: string): Promise<boolean> {
+  const state = (await $.env.get('XDG_STATE_HOME')) ?? `${(await $.env.get('HOME')) ?? '~'}/.local/state`
+  const dir = `${state}/${LAUNCHER}`
+  try {
+    for (const entry of await $.fs.list(dir)) {
+      if (entry.kind === 'file' && entry.name.endsWith('.jsonl') && hasMembers(await $.fs.read(`${dir}/${entry.name}`), pane)) return true
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
+// The engine lists no launcher session, so their state comes from the launcher via the host.
+async function refreshMembers($: EngineInterface, at: number): Promise<AgentRow[]> {
+  const before = await read($, members)
+  const pane = await $.env.get('REX_BLOCK')
+  if (pane === undefined) return before
+  const isLead = await isLeading($, pane)
+  if (!isLead && before.length === 0) return before
+
+  let listed = ''
+  if (isLead) {
+    const ran = await $.process.run([LAUNCHER, 'status', '--json'], { timeoutMs: LAUNCHER_MS })
+    // A launcher that failed says nothing about the sessions: the rows stay as they were.
+    if (ran.exitCode !== 0) return before
+    listed = ran.stdout
+  }
+  const after = mergeMembers(
+    before,
+    parseMembers(listed).filter(member => member.lead === pane),
+    at,
+  )
+  if (sameValue(before, after)) return before
+  await update($, members, () => after)
+  for (const row of newlyWaiting(before, after)) $.ui.toast(`${GLYPH[row.status] ?? '·'} ${row.name} is waiting in its pane`)
+  for (const row of newlyEnded(before, after)) $.ui.toast(`${GLYPH[row.status] ?? '·'} ${row.name} ${row.status}`)
+  return after
+}
+
 async function refresh($: EngineInterface): Promise<void> {
   const [list, at, before] = await Promise.all([$.agent.list(), $.clock.now(), read($, agents)])
   const after = mergeAgents(before, list, at)
+  const sessions = await refreshMembers($, at).catch(() => [] as AgentRow[])
 
   const teamName = list.map(info => info.teammateId?.split('@')[1]).find(isTeamName)
   if (teamName !== undefined) await adoptTeam($, teamName)
@@ -185,7 +238,7 @@ async function refresh($: EngineInterface): Promise<void> {
     }
   }
   // Drives the elapsed and stale readings while anyone is still working.
-  if (after.some(row => isLive(row.status) || row.status === 'idle')) {
+  if ([...after, ...sessions].some(row => isLive(row.status) || row.status === 'idle')) {
     await update($, now, () => at)
   }
 }
@@ -320,8 +373,9 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
 
-    const [rows, own, observed, at, mainRow, isFolded] = await Promise.all([
+    const [engineRows, sessions, own, observed, at, mainRow, isFolded] = await Promise.all([
       read($, agents),
+      read($, members),
       read($, board),
       read($, tasks),
       read($, now),
@@ -329,6 +383,7 @@ export const register: Register = on => {
       read($, isTasksFolded),
     ])
     const all = [...own, ...observed]
+    const rows = [...engineRows, ...sessions]
     const shown = rows.filter(row => row.isTeammate || !isEnded(row.status))
     if (shown.length === 0 && all.length === 0) return next(e)
 
@@ -391,8 +446,9 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
-    const [rows, own, observed, at, mainRow, entries, shownAt] = await Promise.all([
+    const [engineRows, sessions, own, observed, at, mainRow, entries, shownAt] = await Promise.all([
       read($, agents),
+      read($, members),
       read($, board),
       read($, tasks),
       read($, now),
@@ -400,27 +456,30 @@ export const register: Register = on => {
       read($, log),
       read($, logAt),
     ])
+    const rows = [...engineRows, ...sessions]
     const listed = [mainRow, ...rows]
+    // A launcher session's name carries its run, so the column grows to fit the longest one.
+    const nameWidth = Math.min(28, Math.max(14, ...listed.map(row => row.name.length + 4)))
     const view = logView(entries, shownAt)
     const current = entries[view.index]
     const first = Math.max(0, Math.min(view.index - Math.floor(LOG_ROWS / 2), entries.length - LOG_ROWS))
     const window = entries.slice(first, first + LOG_ROWS)
     const all = [...own, ...observed]
     const width = e.props.bodyColumns
-    const detailWidth = Math.max(10, width - 14 - 10 - 6)
+    const detailWidth = Math.max(10, width - nameWidth - 10 - 6)
 
     return (
       <Box flexDirection="column">
         <Text bold>Agents</Text>
         <Text dimColor>
-          {pad('NAME', 14)}
+          {pad('NAME', nameWidth)}
           {pad('STATUS', 10)}
           {pad('TURNS', 6)}
           NOW
         </Text>
         {listed.map(row => (
           <Text key={row.id} color={statusColor(row, at)} dimColor={isEnded(row.status)} wrap="truncate-end">
-            {pad(`${GLYPH[row.status] ?? '·'} ${row.name}`, 14)}
+            {pad(`${GLYPH[row.status] ?? '·'} ${row.name}`, nameWidth)}
             {pad(isStale(row, at) ? 'stalled?' : row.status, 10)}
             {pad(String(row.turns), 6)}
             {pad(agentLine(row, at), detailWidth)}

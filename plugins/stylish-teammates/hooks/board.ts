@@ -166,6 +166,10 @@ export type TeamConfig = { leadSessionId?: string; members?: { tmuxPaneId?: stri
 export const isTeamName = (name: string | undefined): name is string =>
   name !== undefined && /^[\w-][\w.-]*$/.test(name)
 
+/** The lead's board, named from the session id `agent-teams` passed to this session. */
+export const leadBoard = (leadSession: string | undefined): string | undefined =>
+  leadSession !== undefined && /^[0-9a-f]{8}(-[0-9a-f]{1,12}){0,4}$/i.test(leadSession) ? `session-${leadSession.slice(0, 8)}` : undefined
+
 export const boardFile = (home: string, team: string) => `${home}/.claude/stylish-teammates/boards/${team}.json`
 
 /**
