@@ -497,9 +497,9 @@ describe('launcher sessions', () => {
 
   describe('reading what the launcher prints', () => {
     test('an entry becomes a member under its definition, or its kind when it has none', async () => {
-      const read = parseMembers(JSON.stringify([printed(), printed({ name: 'gayoung-r1', agent: 'gayoung', block: 'block:m2' })]))
+      const read = parseMembers(JSON.stringify([printed(), printed({ name: 'verifier-r1', agent: 'verifier', block: 'block:m2' })]))
 
-      expect(read).toEqual([member(), member({ name: 'gayoung-r1', type: 'gayoung', block: 'block:m2' })])
+      expect(read).toEqual([member(), member({ name: 'verifier-r1', type: 'verifier', block: 'block:m2' })])
     })
 
     test('an entry with no name or no pane is dropped', async () => {
@@ -697,7 +697,7 @@ describe('launcher sessions', () => {
       const registry = () => new Map([[registryFile, `{"name":"impl-web-r1","lead":"${LEAD}"}\n`]])
 
       test('the band and the pane show each session with its state', async ($, on) => {
-        boot(on, env, registry(), () => [printed(), printed({ name: 'gayoung-r1', agent: 'gayoung', block: 'block:m2', state: 'done', step: '' })])
+        boot(on, env, registry(), () => [printed(), printed({ name: 'verifier-r1', agent: 'verifier', block: 'block:m2', state: 'done', step: '' })])
 
         await $.command.run({ command: 'teammates', args: '' } as never)
 
@@ -705,7 +705,7 @@ describe('launcher sessions', () => {
         expect((await top.find({ text: 'teammates 2 · running 1 · idle 1' })) !== undefined).toBe(true)
         expect((await top.find({ text: '● impl-web-r1 Running' })) !== undefined).toBe(true)
         const shown = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'Pane', requestId: 'teammates', props: pane })
-        expect((await shown.find({ text: '○ gayoung-r1' })) !== undefined).toBe(true)
+        expect((await shown.find({ text: '○ verifier-r1' })) !== undefined).toBe(true)
       })
 
       test('a session another pane started is left out', async ($, on) => {
