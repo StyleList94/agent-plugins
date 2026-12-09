@@ -105,11 +105,11 @@ Frontend component development workflow tools.
 
 ### stylish-review
 
-Interactive code review workflow that runs the full review pipeline and walks you through each finding one-by-one.
+Code review along eleven axes (intent, completeness, bugs, tests, instruction rules, architecture, semantics, security, maintainability, UX, design) defined in a bundled rubric. Each axis gets a verdict, and axes that do not apply or could not run say why. Then walk through every finding one by one, or stop at the scorecard.
 
 **Skills:**
 
-- `/stylish-review:code-review` - Interactive code review walkthrough (PR or local diff, per-finding apply/modify/defer/dismiss)
+- `/stylish-review:code-review` - Per-axis scorecard plus interactive walkthrough (PR or local diff, per-finding apply/modify/defer/dismiss; `--report` for the scorecard only, `--base <rev>` for a fixed base)
 
 ---
 

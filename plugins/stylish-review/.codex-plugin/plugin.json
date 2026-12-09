@@ -1,6 +1,6 @@
 {
   "name": "stylish-review",
-  "description": "Interactive code review workflow with per-finding decisions",
+  "description": "Code review along rubric axes with per-axis verdicts and per-finding decisions",
   "author": {
     "name": "StyleList94"
   },
@@ -10,6 +10,6 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "stylish-review",
-    "shortDescription": "Interactive code review workflow with per-finding decisions"
+    "shortDescription": "Code review along rubric axes with per-axis verdicts and per-finding decisions"
   }
 }
