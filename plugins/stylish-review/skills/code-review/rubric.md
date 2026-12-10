@@ -7,11 +7,16 @@ axis, never as one overall number.
 
 | Verdict | Meaning |
 |---|---|
-| `pass` | Applicable, reviewed, no finding at `should` or above. |
-| `concerns` | At least one `should` finding, no `blocking` one. |
+| `pass` | Applicable, reviewed in full, no finding at `should` or above. |
+| `concerns` | At least one `should` finding, or a `blocking` finding below confidence 75; no `blocking` finding at 75 or more. |
 | `blocking` | At least one `blocking` finding with confidence 75 or more. |
 | `n/a` | The axis's activation predicate is false for this diff. State which predicate. |
 | `not-run` | Applicable but could not be reviewed (no stated intent, app would not start). State why. Never counts as `pass`. |
+
+A finding scored 0 (false positive or out of scope) counts toward no verdict. An axis reviewed
+only in part (a linked ticket that could not be read, a visual comparison that could not run)
+is never `pass`: with no finding at `should` or above it is `not-run`, and the reason names the
+part that did not run.
 
 Finding severity:
 - `blocking`: a user, a consumer or data is harmed if this merges.
@@ -210,8 +215,8 @@ Severity: broken or unreachable UI is `blocking`; visual drift `should`; polish 
 ### 11. design (category `design`)
 
 Activation: the diff changes rendered UI. The code checks run without the app; the visual
-comparison needs a design source and the ux axis's screenshots, otherwise that part is
-`not-run` and the verdict covers the code checks only (say so).
+comparison needs a design source and the ux axis's screenshots. Without them the axis ran in
+part (see *Verdicts*): its findings still count, but it is never `pass`.
 
 Question: does the UI match the visual design, in what renders and in how the code says it?
 
@@ -236,4 +241,5 @@ value drift and literals where tokens exist are `should`; sub-pixel drift `nit`.
 - Style nitpicks no governing instruction names.
 - Intentional changes that look odd in isolation (refactors, deletions) when the intent
   explains them.
-- Issues explicitly silenced in code (lint-ignore and equivalents).
+- A warning silenced in code (lint-ignore and equivalents). A defect on the silenced line is
+  still a finding on its own axis.
