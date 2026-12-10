@@ -37,20 +37,24 @@ Parse the invocation arguments:
 
 - A numeric token → **PR mode** with that PR number. Fetch the diff via `gh pr diff <N>`.
 - `--local` → **local mode** (skip auto-detection).
-- `--base <rev>` → local mode against that revision; the diff is `git diff <rev>...HEAD`.
+- `--base <rev>` → local mode against that revision.
 - `--report` → **report mode**: run Steps 1–6, print the scorecard and the findings, and stop. No tasks, no questions, no edits.
 - Otherwise auto-detect:
   1. Check that `gh` is installed and the working directory is inside a GitHub repo. If either check fails, fall back to local mode silently.
   2. Run `gh pr view --json number 2>/dev/null`. If it returns a number → **PR mode** with that number.
   3. If no PR is found → **local mode**.
 
-For local mode without `--base`, detect the base branch by trying `main`, then `master`, then `develop`, in that order. Use the first one that exists locally or on the remote (`git rev-parse --verify <name>` or `git rev-parse --verify origin/<name>`), and diff against the merge base (`git diff <base>...HEAD`). If none exist, ask the user which branch to diff against (report mode: stop and say so).
+For local mode without `--base`, detect the base branch by trying `main`, then `master`, then `develop`, in that order. Use the first one that exists locally or on the remote (`git rev-parse --verify <name>` or `git rev-parse --verify origin/<name>`). If none exist, ask the user which branch to diff against (report mode: stop and say so).
+
+The local diff covers the working tree, not only commits: `git diff $(git merge-base <base> HEAD)` (committed, staged and unstaged changes since the merge base), plus each untracked file from `git ls-files --others --exclude-standard`, reviewed as a new file.
+
+In PR mode the diff and the files reviewers read must come from one commit. Read `headRefOid` (`gh pr view <N> --json headRefOid`), take the diff with `gh pr diff <N>`, then read `headRefOid` again; if it changed, repeat until two reads agree, and use that SHA for the rest of the review. Reviewers read the files in the working tree, so compare the SHA with `git rev-parse HEAD`. When they differ, ask whether to check out the PR (`gh pr checkout <N>`) or stop; after a checkout, compare `HEAD` with the SHA again and, if they differ, start over from the first `headRefOid` read. Report mode does not ask: fetch the head from the repository `gh` resolved the PR in, not from `origin`, which may be a fork (`git fetch "$(gh repo view --json url --jq .url)" pull/<N>/head`), check that `FETCH_HEAD` equals the SHA (if not, the PR moved: start over), add a detached worktree at it in a temporary directory, review there, and remove that worktree at the end. When they match but the working tree has uncommitted changes, say so in the banner: reviewers read those changes too. Before printing the scorecard, read `headRefOid` once more; if it moved, say in the banner that the review covers the recorded SHA.
 
 Print a one-line banner so the user can sanity-check the detected mode before the heavy work begins:
 
 ```
 📍 PR #42 review mode (auto-detected)
-📍 Local diff review mode (main...HEAD, 12 files) · report only
+📍 Local diff review mode (main + working tree, 12 files) · report only
 ```
 
 ## Step 2 — Pre-flight
@@ -96,7 +100,7 @@ Dispatch every group that owns at least one active axis, in one message. A group
 | E. Security | `security` | — (only when the security predicate holds) |
 | F. Screen | `ux`, `design` | design source, run surface (only when UI changed) |
 
-Group F starts the app or opens the preview itself, captures screenshots before reading UI code, and shuts down anything it started. When the app cannot run, it still reviews the `design` code checks and reports `ux` as `not-run`.
+Group F starts the app or opens the preview itself, captures screenshots before reading UI code, and shuts down anything it started. When the app cannot run, it reports `ux` as `not-run` and still reviews the `design` code checks; `design` then ran in part (`rubric.md` → *Verdicts*) and is never `pass`.
 
 Each group returns:
 
@@ -188,11 +192,13 @@ Iterate the tasks in Step 5 order. For each task:
 
 1. `TaskUpdate(taskId, status: in_progress)`.
 2. Display: axis, severity and score; the description and evidence; the validity assessment; the suggested fix as a before/after diff in fenced code blocks.
-3. Ask (4 options, single-select):
+3. Ask (single-select). With a suggested fix, 4 options:
    - **Apply** — Apply the suggested fix as-is.
    - **Modify and apply** — The user tweaks the fix first.
    - **Defer** — Leave it for later.
    - **Dismiss as false positive** — The finding is wrong.
+
+   With `suggested_fix: null`, 3 options: **Write a fix** (the user describes the change; build the before/after from it, then continue as Modify and apply), **Defer**, **Dismiss as false positive**.
 4. Branch:
    - **Apply** — Re-read the file (line-shift guard), Edit with the before/after, `TaskUpdate(completed)`.
    - **Modify and apply** — Ask what to change, build the revised before/after, Edit, `TaskUpdate(completed)`.
@@ -233,9 +239,12 @@ Then reprint the scorecard with verdicts recomputed: an applied fix removes its 
 | Diff > 5000 lines | Warn and confirm (report mode: proceed, note it) |
 | > 30 findings after normalization | Ask: View all / Top 30 only / Abort (report mode: keep all) |
 | `gh` CLI not installed | Silent fallback to local mode |
+| PR head differs from `HEAD` | Ask to check out or stop (report mode: review in a temporary detached worktree) |
+| PR head moves during the review | Diff and files stay on the recorded SHA; the banner says so |
+| Uncommitted or untracked changes | Part of the local diff; in PR mode, named in the banner |
 | No `main`/`master`/`develop` branch | Ask for the base (report mode: stop and say so) |
 | No stated intent | `intent` is `not-run`; `maintainability` skips product direction |
-| UI changed, app cannot run | `ux` is `not-run`; `design` reviews code checks only |
+| UI changed, app cannot run | `ux` is `not-run`; `design` reviews code checks only and is never `pass` |
 | A group returns nothing | Its active axes are `not-run: reviewer returned no result`, never `pass` |
 | Line shift makes Edit ambiguous | Stop, offer skip or manual edit |
 | Same fix at multiple sites | One Edit per site; never `replace_all` |
