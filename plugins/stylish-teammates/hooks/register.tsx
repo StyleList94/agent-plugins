@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { AgentRow, TaskRow } from '../types'
-import { TOOL_SPEC, applyAction, boardFile, isTeamName, leadBoard, parseBoard, readBoard, settle, teamOfTranscript, toRows } from './board'
+import { TOOL_SPEC, applyAction, boardFile, emptyBoard, isTeamName, leadBoard, parseBoard, readBoard, settle, teamOfTranscript, toRows } from './board'
 import type { TaskAction, TeamConfig } from './board'
 import {
   GLYPH,
@@ -98,6 +98,7 @@ async function resolveBoardPath($: EngineInterface): Promise<string> {
 }
 
 let boardPath: string | undefined
+let boardSession: string | undefined
 let boardMtime = -1
 let transcriptPath: string | undefined
 let transcriptSize = -1
@@ -132,10 +133,28 @@ async function joinTeam($: EngineInterface): Promise<void> {
 
 async function pathOf($: EngineInterface): Promise<string> {
   await joinTeam($)
-  if (boardPath !== undefined) return boardPath
+  if (boardPath !== undefined) {
+    await followSession($, boardPath)
+    return boardPath
+  }
   const adopted = await read($, team)
   boardPath = adopted === '' ? await resolveBoardPath($) : boardFile((await $.env.get('HOME')) ?? '~', adopted)
+  boardSession = await $.session.id()
   return boardPath
+}
+
+// A branch keeps this process under a new session id, the one the launcher then hands its sessions.
+async function followSession($: EngineInterface, path: string): Promise<void> {
+  const id = await $.session.id()
+  const before = boardSession
+  boardSession = id
+  if (before === undefined || id === before) return
+  const name = leadBoard(id)
+  if (name === undefined) return
+  const target = boardFile((await $.env.get('HOME')) ?? '~', name)
+  if (target === path || (await $.fs.exists(target))) return
+  const inUse = path.slice(path.lastIndexOf('/') + 1, -'.json'.length)
+  await $.fs.write(target, JSON.stringify({ ...emptyBoard(), movedTo: inUse }, null, 2))
 }
 
 // A resumed session's id can differ from the lead id its team recorded, so a

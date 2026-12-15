@@ -288,8 +288,14 @@ describe('board file', () => {
   const file = (nextId: number, tasks: unknown[], rest: object = {}) => JSON.stringify({ version: 1, nextId, tasks, ...rest }, null, 2)
 
   /** One process of session `aaaaaaaa…` over these files alone, with these agents listed and each read counted. */
-  const boot = (on: On, files: Map<string, string>, listed: AgentInfo[], reads = new Map<string, number>()) => {
-    on('session.id', () => ({ value: 'aaaaaaaa-0000-4000-8000-000000000000' }))
+  const boot = (
+    on: On,
+    files: Map<string, string>,
+    listed: AgentInfo[],
+    reads = new Map<string, number>(),
+    sessionId = () => 'aaaaaaaa-0000-4000-8000-000000000000',
+  ) => {
+    on('session.id', () => ({ value: sessionId() }))
     on('env.get', (_$, e) => ({ value: e.name === 'HOME' ? HOME : undefined }))
     on('agent.list', () => ({ value: listed }))
     on('clock.now', () => ({ value: 1000 }))
@@ -467,6 +473,43 @@ describe('board file', () => {
     await $.classic.SessionStart({ source: 'resume', transcript_path: transcript } as never)
     expect(await list($)).toBe('#1 [pending] Mine')
     expect(reads.get(transcript)).toBe(undefined)
+  })
+
+  describe('when a lead goes on under a new session id', () => {
+    const branched = `${boards}/session-cccccccc.json`
+    let id = 'aaaaaaaa-0000-4000-8000-000000000000'
+    const branch = () => {
+      id = 'cccccccc-0000-4000-8000-000000000000'
+    }
+
+    test('the board of the new id points at the board in use', async ($, on) => {
+      id = 'aaaaaaaa-0000-4000-8000-000000000000'
+      const files = new Map([[own, file(2, [task('1', 'Before the branch')])]])
+      boot(on, files, [], new Map(), () => id)
+
+      expect(await list($)).toBe('#1 [pending] Before the branch')
+      branch()
+      expect(await list($)).toBe('#1 [pending] Before the branch')
+
+      expect(files.get(branched)).toBe(file(1, [], { movedTo: 'session-aaaaaaaa' }))
+      expect(await settle('session-cccccccc', async name => files.get(`${boards}/${name}.json`))).toBe('session-aaaaaaaa')
+    })
+
+    test('a board the new id already holds is left as it is', async ($, on) => {
+      id = 'aaaaaaaa-0000-4000-8000-000000000000'
+      const held = file(2, [task('1', 'Already there')])
+      const files = new Map([
+        [own, file(2, [task('1', 'Before the branch')])],
+        [branched, held],
+      ])
+      boot(on, files, [], new Map(), () => id)
+
+      await list($)
+      branch()
+      await list($)
+
+      expect(files.get(branched)).toBe(held)
+    })
   })
 })
 
